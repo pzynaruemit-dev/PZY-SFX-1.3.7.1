@@ -1,0 +1,84 @@
+# Copyright (c) 2026 PZY. All Rights Reserved.
+name: Build PZY SFX 1.3.7
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'PZY_SFX_1.3.7_Source.zip'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pzy-sfx-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Validate and build Fabric 1.21.1 mod
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Extract source archive safely
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path, PurePosixPath
+          from zipfile import ZipFile
+          import stat
+
+          archive = Path('PZY_SFX_1.3.7_Source.zip')
+          if not archive.is_file() or archive.stat().st_size == 0:
+              raise SystemExit('PZY_SFX_1.3.7_Source.zip is missing or empty')
+
+          project = Path('project')
+          project.mkdir(parents=True, exist_ok=True)
+          with ZipFile(archive) as source:
+              bad = source.testzip()
+              if bad:
+                  raise SystemExit(f'Corrupt ZIP entry: {bad}')
+              for info in source.infolist():
+                  name = PurePosixPath(info.filename)
+                  if name.is_absolute() or '..' in name.parts:
+                      raise SystemExit(f'Unsafe ZIP path: {info.filename}')
+                  mode = (info.external_attr >> 16) & 0o170000
+                  if mode == stat.S_IFLNK:
+                      raise SystemExit(f'Symbolic links are not allowed: {info.filename}')
+              source.extractall(project)
+          PY
+
+      - name: Validate source, config, mixins, audio and PZY metadata
+        run: python project/tools/validate_source.py
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle 8.14.3 and restore dependency cache
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.14.3'
+          cache-provider: basic
+
+      - name: Build PZY SFX
+        run: gradle --no-daemon --console=plain --stacktrace -p project clean build
+
+      - name: Verify installable JAR contents
+        run: python project/tools/verify_jar.py project/build/libs/pzy-sfx-1.3.7.jar
+
+      - name: Upload installable JAR
+        uses: actions/upload-artifact@v7
+        with:
+          name: PZY-SFX-1.3.7-Fabric-1.21.1
+          path: project/build/libs/pzy-sfx-1.3.7.jar
+          if-no-files-found: error
+          retention-days: 30
